@@ -7,6 +7,7 @@ import {
 } from 'lucide-react';
 import { io } from 'socket.io-client';
 import { AdminDashboard, Claims, Matches, RealRewards } from './FeatureViews.jsx';
+import { ClaimModal, ItemDetailModal } from './components/ItemModals.jsx';
 
 const configuredApi = (import.meta.env.VITE_API_URL || '/api').replace(/\/$/, '');
 const API = configuredApi.endsWith('/api') ? configuredApi : `${configuredApi}/api`;
@@ -28,6 +29,9 @@ function App() {
   const [items, setItems] = useState([]);
   const [itemsError, setItemsError] = useState('');
   const [toast, setToast] = useState('');
+  const [socket, setSocket] = useState(null);
+  const [detailItem, setDetailItem] = useState(null);
+  const [claimItem, setClaimItem] = useState(null);
 
   useEffect(() => {
     const token = localStorage.getItem('foundly_token');
@@ -60,18 +64,22 @@ function App() {
     const token = localStorage.getItem('foundly_token');
     if (!token || !user) return undefined;
     const socketOrigin = API.replace(/\/api\/?$/, '').replace(/\/$/, '') || window.location.origin;
-    const socket = io(socketOrigin, { auth: { token } });
-    socket.on('connect', () => socket.emit('join', user.id || user._id));
+    const nextSocket = io(socketOrigin, { auth: { token } });
+    setSocket(nextSocket);
+    nextSocket.on('connect', () => nextSocket.emit('join', user.id || user._id));
     const refresh = (message) => {
       setToast(message);
       request('/items?limit=30').then((result) => setItems(result.data?.items || [])).catch(() => {});
     };
-    socket.on('itemCreated', () => refresh('A new campus item was posted.'));
-    socket.on('matchFound', () => refresh('Foundly found a possible match for you.'));
-    socket.on('newClaim', () => refresh('Someone sent a claim on an item.'));
-    socket.on('claimUpdate', () => refresh('A claim status was updated.'));
-    socket.on('chatMessage', () => setToast('New message in your handover chat.'));
-    return () => socket.disconnect();
+    nextSocket.on('itemCreated', () => refresh('A new campus item was posted.'));
+    nextSocket.on('matchFound', () => refresh('Foundly found a possible match for you.'));
+    nextSocket.on('newClaim', () => refresh('Someone sent a claim on an item.'));
+    nextSocket.on('claimUpdate', () => refresh('A claim status was updated.'));
+    nextSocket.on('chatMessage', () => setToast('New message in your handover chat.'));
+    return () => {
+      nextSocket.disconnect();
+      setSocket(null);
+    };
   }, [user]);
 
   useEffect(() => {
@@ -140,17 +148,36 @@ function App() {
       <Sidebar view={view} setView={setView} user={user} onLogout={logout} />
       <main className="main-content">
         <Topbar user={user} view={view} onMenu={() => setView('menu')} setView={setView} />
-        {view === 'dashboard' && <Dashboard items={items} itemsError={itemsError} setView={setView} notify={notify} user={user} />}
-        {view === 'browse' && <Browse items={items} notify={notify} />}
+        {view === 'dashboard' && <Dashboard items={items} itemsError={itemsError} setView={setView} notify={notify} user={user} onInspect={setDetailItem} onClaim={setClaimItem} />}
+        {view === 'browse' && <Browse items={items} notify={notify} onInspect={setDetailItem} onClaim={setClaimItem} />}
         {view === 'create' && <CreatePost user={user} onCreated={createItem} />}
         {view === 'rewards' && <RealRewards request={request} notify={notify} user={user} />}
-        {view === 'matches' && <Matches request={request} notify={notify} setView={setView} />}
-        {view === 'claims' && <Claims request={request} notify={notify} />}
+        {view === 'matches' && <Matches request={request} notify={notify} socket={socket} user={user} />}
+        {view === 'claims' && <Claims request={request} notify={notify} items={items} user={user} />}
         {view === 'admin' && user.role === 'admin' && <AdminDashboard request={request} notify={notify} />}
         {view === 'profile' && <Profile user={user} onLogout={logout} notify={notify} />}
         {view === 'notifications' && <Notifications notify={notify} />}
         {view === 'menu' && <MobileMenu setView={setView} />}
       </main>
+      {detailItem && (
+        <ItemDetailModal
+          item={detailItem}
+          formatDate={formatDate}
+          onClose={() => setDetailItem(null)}
+          onOpenClaim={(it) => {
+            setDetailItem(null);
+            setClaimItem(it);
+          }}
+        />
+      )}
+      {claimItem && (
+        <ClaimModal
+          item={claimItem}
+          request={request}
+          notify={notify}
+          onClose={() => setClaimItem(null)}
+        />
+      )}
       {toast && <div className="toast"><Check size={17} />{toast}</div>}
     </div>
   );
@@ -288,34 +315,65 @@ function Topbar({ user, view, onMenu, setView }) {
     </header>
   );
 }
-function Dashboard({ items, itemsError, setView, notify, user }) { const found = items.filter((item) => item.type === 'found').length; return <div className="page fade-in"><section className="hero-banner"><div><span className="eyebrow warm">CAMPUS PULSE</span><h1>What’s looking<br /><em>for you?</em></h1><p>There are <strong>{found} new finds</strong> around campus right now.</p><button className="primary-btn" onClick={() => setView('browse')}>Explore new finds <ArrowRight size={17} /></button></div><div className="hero-illustration"><div className="sun" /><div className="hero-card card-one"><KeyRound size={20} /><strong>Keys</strong><small>Campus reports</small></div><div className="hero-card card-two"><HeartHandshake size={20} /><strong>Community</strong><small>helping each other</small></div><div className="hero-ring" /></div></section>{itemsError && <div className="error-banner">{itemsError}</div>}<div className="section-heading"><div><span className="eyebrow">JUST IN</span><h3>Recent activity</h3></div><button className="text-btn" onClick={() => setView('browse')}>View all <ArrowRight size={15} /></button></div><div className="item-grid">{items.slice(0, 3).map((item) => <ItemCard item={item} key={item._id} notify={notify} />)}</div>{!itemsError && items.length === 0 && <div className="empty-state"><PackageSearch size={35} /><h3>No campus reports yet</h3><p>Be the first person to post a lost or found item.</p></div>}<div className="dashboard-lower"><div className="good-deed"><div className="deed-icon"><Sparkles size={20} /></div><div><span className="eyebrow">A LITTLE EXTRA</span><h3>Good deeds add up.</h3><p>Share a found item and earn points toward your campus impact score.</p></div><button className="round-arrow" onClick={() => setView('create')}><ArrowRight size={18} /></button></div><div className="impact-card"><span className="eyebrow">YOUR IMPACT</span><strong>{user.rewardPoints || 0}</strong><p>points earned</p><div className="progress"><i style={{ width: `${Math.min((user.rewardPoints || 0) / 2, 100)}%` }} /></div></div></div></div>; }
+function Dashboard({ items, itemsError, setView, notify, user, onInspect, onClaim }) { const found = items.filter((item) => item.type === 'found').length; return <div className="page fade-in"><section className="hero-banner"><div><span className="eyebrow warm">CAMPUS PULSE</span><h1>What’s looking<br /><em>for you?</em></h1><p>There are <strong>{found} new finds</strong> around campus right now.</p><button className="primary-btn" onClick={() => setView('browse')}>Explore new finds <ArrowRight size={17} /></button></div><div className="hero-illustration"><div className="sun" /><div className="hero-card card-one"><KeyRound size={20} /><strong>Keys</strong><small>Campus reports</small></div><div className="hero-card card-two"><HeartHandshake size={20} /><strong>Community</strong><small>helping each other</small></div><div className="hero-ring" /></div></section>{itemsError && <div className="error-banner">{itemsError}</div>}<div className="section-heading"><div><span className="eyebrow">JUST IN</span><h3>Recent activity</h3></div><button className="text-btn" onClick={() => setView('browse')}>View all <ArrowRight size={15} /></button></div><div className="item-grid">{items.slice(0, 3).map((item) => <ItemCard item={item} key={item._id} notify={notify} onInspect={onInspect} onClaim={onClaim} />)}</div>{!itemsError && items.length === 0 && <div className="empty-state"><PackageSearch size={35} /><h3>No campus reports yet</h3><p>Be the first person to post a lost or found item.</p></div>}<div className="dashboard-lower"><div className="good-deed"><div className="deed-icon"><Sparkles size={20} /></div><div><span className="eyebrow">A LITTLE EXTRA</span><h3>Good deeds add up.</h3><p>Share a found item and earn points toward your campus impact score.</p></div><button className="round-arrow" onClick={() => setView('create')}><ArrowRight size={18} /></button></div><div className="impact-card"><span className="eyebrow">YOUR IMPACT</span><strong>{user.rewardPoints || 0}</strong><p>points earned</p><div className="progress"><i style={{ width: `${Math.min((user.rewardPoints || 0) / 2, 100)}%` }} /></div></div></div></div>; }
 
-function Browse({ items, notify }) { const [query, setQuery] = useState(''); const [filter, setFilter] = useState('All items'); const filtered = useMemo(() => items.filter((item) => (filter === 'All items' || String(item.category || '').toLowerCase() === filter.toLowerCase()) && `${item.title} ${item.description}`.toLowerCase().includes(query.toLowerCase())), [items, filter, query]); function findNearby() { if (!navigator.geolocation) { notify('Location is not available in this browser.'); return; } navigator.geolocation.getCurrentPosition(() => notify('Nearby reports are now prioritized.'), () => notify('Location access was not granted.')); } return <div className="page fade-in"><div className="browse-intro"><div><span className="eyebrow">OPEN EYES, OPEN HEART</span><h1>Find what’s<br /><em>been found.</em></h1></div><p>Browse the latest reports from your campus community. Something familiar?</p></div><div className="search-row"><div className="search-field"><Search size={19} /><input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search by item, place, or detail..." /></div><button className="filter-btn" onClick={findNearby}><Compass size={17} /> Nearby <ChevronDown size={15} /></button></div><div className="category-row">{categories.map((category) => <button key={category} className={filter === category ? 'selected' : ''} onClick={() => setFilter(category)}>{category}</button>)}</div><div className="results-meta"><span><strong>{filtered.length}</strong> stories on the board</span><span className="live-dot"><i /> Live updates</span></div><div className="item-grid browse-grid">{filtered.map((item) => <ItemCard item={item} key={item._id} notify={notify} />)}</div>{filtered.length === 0 && <div className="empty-state"><PackageSearch size={35} /><h3>No matching finds yet</h3><p>Try another search or be the first to post one.</p></div>}</div>; }
+function Browse({ items, notify, onInspect, onClaim }) {
+  const [query, setQuery] = useState('');
+  const [filter, setFilter] = useState('All items');
+  const [typeFilter, setTypeFilter] = useState('all'); // 'all' | 'found' | 'lost' | 'saved'
+  const [sortOrder, setSortOrder] = useState('newest');
+  const filtered = useMemo(() => {
+    const savedIds = JSON.parse(localStorage.getItem('foundly_watchlist') || '[]');
+    const list = items.filter((item) => {
+      const catOk = filter === 'All items' || String(item.category || '').toLowerCase() === filter.toLowerCase();
+      const typeOk = typeFilter === 'all' ? true : typeFilter === 'saved' ? savedIds.includes(item._id) : item.type === typeFilter;
+      const textOk = `${item.title} ${item.description} ${item.location?.name || ''}`.toLowerCase().includes(query.toLowerCase());
+      return catOk && typeOk && textOk;
+    });
+    return [...list].sort((a, b) => {
+      const da = new Date(a.dateOccurred || a.createdAt || 0).getTime();
+      const db = new Date(b.dateOccurred || b.createdAt || 0).getTime();
+      return sortOrder === 'newest' ? db - da : da - db;
+    });
+  }, [items, filter, query, typeFilter, sortOrder]);
 
-function ItemCard({ item, notify }) {
+  function findNearby() { if (!navigator.geolocation) { notify('Location is not available in this browser.'); return; } navigator.geolocation.getCurrentPosition(() => notify('Nearby reports are now prioritized.'), () => notify('Location access was not granted.')); }
+  return <div className="page fade-in"><div className="browse-intro"><div><span className="eyebrow">OPEN EYES, OPEN HEART</span><h1>Find what’s<br /><em>been found.</em></h1></div><p>Browse the latest reports from your campus community. Something familiar?</p></div><div className="search-row"><div className="search-field"><Search size={19} /><input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search by item, place, or detail..." /></div><select className="filter-btn" value={sortOrder} onChange={(e) => setSortOrder(e.target.value)} aria-label="Sort items"><option value="newest">Newest first</option><option value="oldest">Oldest first</option></select><button className="filter-btn" onClick={findNearby}><Compass size={17} /> Nearby <ChevronDown size={15} /></button></div><div className="category-row">{['all', 'found', 'lost', 'saved'].map((t) => <button key={t} className={typeFilter === t ? 'selected' : ''} onClick={() => setTypeFilter(t)}>{t === 'all' ? 'All types' : t === 'saved' ? 'Saved' : t === 'found' ? 'Found' : 'Lost'}</button>)}<span className="cat-divider" />{categories.map((category) => <button key={category} className={filter === category ? 'selected' : ''} onClick={() => setFilter(category)}>{category}</button>)}</div><div className="results-meta"><span><strong>{filtered.length}</strong> stories on the board</span><span className="live-dot"><i /> Live updates</span></div><div className="item-grid browse-grid">{filtered.map((item) => <ItemCard item={item} key={item._id} notify={notify} onInspect={onInspect} onClaim={onClaim} />)}</div>{filtered.length === 0 && <div className="empty-state"><PackageSearch size={35} /><h3>No matching finds yet</h3><p>Try another search or be the first to post one.</p></div>}</div>;
+}
+
+function ItemCard({ item, notify, onInspect, onClaim }) {
   const [saved, setSaved] = useState(() => JSON.parse(localStorage.getItem('foundly_watchlist') || '[]').includes(item._id));
-  function toggleSaved() {
+  function toggleSaved(e) {
+    e.stopPropagation();
     const current = JSON.parse(localStorage.getItem('foundly_watchlist') || '[]');
     const next = saved ? current.filter((id) => id !== item._id) : [...new Set([...current, item._id])];
     localStorage.setItem('foundly_watchlist', JSON.stringify(next));
     setSaved(!saved);
     notify(saved ? 'Removed from your watchlist' : 'Saved to your watchlist');
   }
-  async function claim() {
+  function handleClaim(e) {
+    e.stopPropagation();
     if (item.type !== 'found') { notify('We will keep watching for a match.'); return; }
-    const description = window.prompt('Tell the owner why this item is yours:');
-    if (!description) return;
-    const verificationAnswer = window.prompt('Add a detail only the owner would know:');
-    if (!verificationAnswer) return;
-    try {
-      await request('/claims', { method: 'POST', body: JSON.stringify({ itemId: item._id, description, verificationAnswer }) });
-      notify('Claim sent. The owner will review it soon.');
-    } catch (error) { notify(error.message || 'Could not send your claim. Please try again.'); }
+    onClaim(item);
   }
-  return <article className={`item-card ${item.accent || 'mint'}`}><div className="item-top"><span className={`type-pill ${item.type}`}>{item.type === 'found' ? 'Found' : 'Lost'}</span><button className="heart-btn" onClick={toggleSaved} aria-label={saved ? 'Remove from watchlist' : 'Save to watchlist'} title={saved ? 'Remove from watchlist' : 'Save to watchlist'}><HeartHandshake size={17} fill={saved ? 'currentColor' : 'none'} /></button></div><div className="item-glyph">{item.category === 'Electronics' ? <BriefcaseBusiness /> : item.category === 'Keys' ? <KeyRound /> : item.category === 'Documents' ? <FileText /> : item.category === 'Bags' ? <BriefcaseBusiness /> : <PackageSearch />}</div><div className="item-copy"><span className="category-label">{item.category}</span><h3>{item.title}</h3><p>{item.description}</p></div><div className="item-footer"><span><Compass size={14} /> {item.location?.name || 'Campus'}</span><span>{formatDate(item.dateOccurred)}</span></div><button className="claim-btn" onClick={claim}>{item.type === 'found' ? 'This is mine' : 'Watch for match'} <ArrowRight size={15} /></button></article>;
+  const coverImage = item.images?.[0];
+  const aiBrand = item.aiAnalysis?.brand;
+  return <article className={`item-card ${item.accent || 'mint'} clickable-card`} onClick={() => onInspect(item)}><div className="item-top"><span className={`type-pill ${item.type}`}>{item.type === 'found' ? 'Found' : 'Lost'}</span><button className="heart-btn" onClick={toggleSaved} aria-label={saved ? 'Remove from watchlist' : 'Save to watchlist'} title={saved ? 'Remove from watchlist' : 'Save to watchlist'}><HeartHandshake size={17} fill={saved ? 'currentColor' : 'none'} /></button></div>{coverImage ? <div className="item-photo-wrap"><img src={coverImage} alt={item.title} className="item-photo" /></div> : <div className="item-glyph">{item.category === 'Electronics' ? <BriefcaseBusiness /> : item.category === 'Keys' ? <KeyRound /> : item.category === 'Documents' ? <FileText /> : item.category === 'Bags' ? <BriefcaseBusiness /> : <PackageSearch />}</div>}<div className="item-copy"><span className="category-label">{item.category}{aiBrand ? ` · ${aiBrand}` : ''}</span><h3>{item.title}</h3><p>{item.description}</p></div><div className="item-footer"><span><Compass size={14} /> {item.location?.name || 'Campus'}</span><span>{formatDate(item.dateOccurred)}</span></div><button className="claim-btn" onClick={handleClaim}>{item.type === 'found' ? 'This is mine' : 'Watch for match'} <ArrowRight size={15} /></button></article>;
 }
 
-function CreatePost({ onCreated }) { const [form, setForm] = useState({ type: 'lost', title: '', category: 'Electronics', location: '', description: '', dateOccurred: new Date().toISOString().slice(0, 10), files: [] }); const [step, setStep] = useState(1); function update(key, value) { setForm((current) => ({ ...current, [key]: value })); } function submit(event) { event.preventDefault(); onCreated(form); } return <div className="page narrow-page fade-in"><div className="create-heading"><span className="eyebrow">STEP {step} OF 2</span><h1>Put it out<br /><em>into the world.</em></h1><p>The more detail you share, the kinder the internet can be.</p></div><div className="stepper"><div className={step >= 1 ? 'on' : ''}><span>1</span> The essentials</div><div className={step >= 2 ? 'on' : ''}><span>2</span> A few details</div></div><form className="post-form" onSubmit={step === 1 ? (e) => { e.preventDefault(); setStep(2); } : submit}>{step === 1 ? <><label>What happened?<div className="segmented"><button type="button" className={form.type === 'lost' ? 'chosen' : ''} onClick={() => update('type', 'lost')}>I lost something</button><button type="button" className={form.type === 'found' ? 'chosen' : ''} onClick={() => update('type', 'found')}>I found something</button></div></label><label>What should we call it?<input required value={form.title} onChange={(e) => update('title', e.target.value)} placeholder="e.g. Navy blue water bottle" /></label><label>Category<select value={form.category} onChange={(e) => update('category', e.target.value)}>{categories.slice(1).map((category) => <option key={category}>{category}</option>)}</select></label><button className="primary-btn wide">Next step <ArrowRight size={17} /></button></> : <><label>Where did it happen?<input required value={form.location} onChange={(e) => update('location', e.target.value)} placeholder="e.g. Library, second floor" /></label><label>When?<input required type="date" value={form.dateOccurred} onChange={(e) => update('dateOccurred', e.target.value)} /></label><label>Photos (optional)<input type="file" accept="image/jpeg,image/png,image/webp" multiple onChange={(e) => update('files', [...e.target.files].slice(0, 5))} /></label><label>Tell the story<textarea required rows="5" value={form.description} onChange={(e) => update('description', e.target.value)} placeholder="Color, marks, what was inside, anything that could help..." /></label><div className="form-actions"><button type="button" className="back-btn" onClick={() => setStep(1)}>Back</button><button className="primary-btn">Publish post <Sparkles size={17} /></button></div></>}</form><p className="privacy-note"><ShieldCheck size={15} /> We never show your email publicly.</p></div>; }
+function CreatePost({ onCreated }) {
+  const [form, setForm] = useState({ type: 'lost', title: '', category: 'Electronics', location: '', description: '', dateOccurred: new Date().toISOString().slice(0, 10), files: [] });
+  const [step, setStep] = useState(1);
+  const [previews, setPreviews] = useState([]);
+  function update(key, value) { setForm((current) => ({ ...current, [key]: value })); }
+  function handleFiles(fileList) {
+    const selected = [...fileList].slice(0, 5);
+    update('files', selected);
+    setPreviews(selected.map((f) => URL.createObjectURL(f)));
+  }
+  function submit(event) { event.preventDefault(); onCreated(form); }
+  return <div className="page narrow-page fade-in"><div className="create-heading"><span className="eyebrow">STEP {step} OF 2</span><h1>Put it out<br /><em>into the world.</em></h1><p>The more detail you share, the kinder the internet can be.</p></div><div className="stepper"><div className={step >= 1 ? 'on' : ''}><span>1</span> The essentials</div><div className={step >= 2 ? 'on' : ''}><span>2</span> A few details</div></div><form className="post-form" onSubmit={step === 1 ? (e) => { e.preventDefault(); setStep(2); } : submit}>{step === 1 ? <><label>What happened?<div className="segmented"><button type="button" className={form.type === 'lost' ? 'chosen' : ''} onClick={() => update('type', 'lost')}>I lost something</button><button type="button" className={form.type === 'found' ? 'chosen' : ''} onClick={() => update('type', 'found')}>I found something</button></div></label><label>What should we call it?<input required value={form.title} onChange={(e) => update('title', e.target.value)} placeholder="e.g. Navy blue water bottle" /></label><label>Category<select value={form.category} onChange={(e) => update('category', e.target.value)}>{categories.slice(1).map((category) => <option key={category}>{category}</option>)}</select></label><button className="primary-btn wide">Next step <ArrowRight size={17} /></button></> : <><label>Where did it happen?<input required value={form.location} onChange={(e) => update('location', e.target.value)} placeholder="e.g. Library, second floor" /></label><label>When?<input required type="date" value={form.dateOccurred} onChange={(e) => update('dateOccurred', e.target.value)} /></label><label>Photos (optional, up to 5)<input type="file" accept="image/jpeg,image/png,image/webp" multiple onChange={(e) => handleFiles(e.target.files)} /></label>{previews.length > 0 && <div className="upload-previews">{previews.map((src, i) => <img key={i} src={src} alt={`Preview ${i + 1}`} />)}</div>}<label>Tell the story<textarea required rows="5" value={form.description} onChange={(e) => update('description', e.target.value)} placeholder="Color, marks, what was inside, anything that could help..." /></label><div className="form-actions"><button type="button" className="back-btn" onClick={() => setStep(1)}>Back</button><button className="primary-btn">Publish post <Sparkles size={17} /></button></div></>}</form><p className="privacy-note"><ShieldCheck size={15} /> We never show your email publicly.</p></div>;
+}
 
 function Rewards({ user }) { const points = user.rewardPoints || 35; return <div className="page fade-in"><div className="rewards-head"><div><span className="eyebrow">THE ROLL OF HONOR</span><h1>Good looks<br /><em>good on you.</em></h1><p>Every small act makes campus feel more like a community.</p></div><div className="points-orbit"><div><span>YOUR SCORE</span><strong>{points}</strong><small>points</small></div></div></div><div className="reward-stats"><div><Zap size={18} /><strong>+10</strong><span>for reporting a find</span></div><div><HeartHandshake size={18} /><strong>+50</strong><span>for a successful return</span></div><div><Trophy size={18} /><strong>2,480</strong><span>campus points this month</span></div></div><div className="section-heading"><div><span className="eyebrow">YOUR MILESTONES</span><h3>Badges in progress</h3></div></div><div className="badges"><Badge icon={<Sparkles />} title="First Finder" text="Create your first post" done /><Badge icon={<HeartHandshake />} title="Campus Helper" text="Reach 50 points" progress={Math.min(points * 2, 100)} /><Badge icon={<Trophy />} title="Recovery Expert" text="Reach 200 points" progress={Math.min(points / 2, 100)} /><Badge icon={<Gift />} title="Top Contributor" text="Reach 500 points" /></div></div>; }
 function Badge({ icon, title, text, done, progress = 0 }) { return <div className={`badge-card ${done ? 'done' : ''}`}><div className="badge-icon">{icon}</div><div><h3>{title}{done && <Check size={15} />}</h3><p>{text}</p>{!done && <div className="progress"><i style={{ width: `${progress}%` }} /></div>}</div></div>; }

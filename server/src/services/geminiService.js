@@ -21,15 +21,29 @@ const PROMPT = `Analyze this image of a lost/found item. Return ONLY valid JSON 
   "confidence": 0.95
 }`;
 
+async function urlToInlinePart(url) {
+  const res = await fetch(url);
+  if (!res.ok) {
+    throw new Error(`Failed to fetch image (${res.status})`);
+  }
+  const contentType = res.headers.get('content-type') || 'image/jpeg';
+  const arrayBuffer = await res.arrayBuffer();
+  const base64 = Buffer.from(arrayBuffer).toString('base64');
+  return {
+    inlineData: {
+      mimeType: contentType.split(';')[0],
+      data: base64,
+    },
+  };
+}
+
 export async function analyzeImage(imageUrls) {
   if (!imageUrls || imageUrls.length === 0) {
     return { ...FALLBACK, description: 'No image provided' };
   }
 
   try {
-    const imageParts = imageUrls.map((url) => ({
-      fileData: { mimeType: 'image/jpeg', fileUri: url },
-    }));
+    const imageParts = await Promise.all(imageUrls.slice(0, 3).map(urlToInlinePart));
 
     const result = await model.generateContent([PROMPT, ...imageParts]);
     const response = result.response;
